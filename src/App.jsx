@@ -96,26 +96,26 @@ function App() {
 
   const loadDefaultData = async () => {
     try {
-      const amenitiesRes = await fetch('/src/assets/data/amenities.geojson');
+      const amenitiesRes = await fetch('/data/amenities.geojson');
       const amenitiesData = await amenitiesRes.json();
       setLoadedData(prev => ({ ...prev, liveability: amenitiesData }));
       
-      const logisticsRes = await fetch('/src/assets/data/logictics.geojson');
+      const logisticsRes = await fetch('/data/logictics.geojson');
       const logisticsData = await logisticsRes.json();
       setLoadedData(prev => ({ ...prev, logistics: logisticsData }));
       
-      const floodRes = await fetch('/src/assets/data/resilience-simulator.geojson');
+      const floodRes = await fetch('/data/resilience-simulator.geojson');
       const floodData = await floodRes.json();
       setLoadedData(prev => ({ ...prev, flood: floodData }));
       
-      const hotelsRes = await fetch('/src/assets/data/hotels.geojson');
+      const hotelsRes = await fetch('/data/hotels.geojson');
       const hotelsData = await hotelsRes.json();
       setLoadedData(prev => ({ ...prev, hotels: hotelsData }));
       
-      const buildingsRes = await fetch('/src/assets/data/export.geojson');
+      const buildingsRes = await fetch('/data/export.geojson');
       const buildingsData = await buildingsRes.json();
       
-      const roadsRes = await fetch('/src/assets/data/roads.geojson');
+      const roadsRes = await fetch('/data/roads.geojson');
       const roadsData = await roadsRes.json();
       
       setLoadedData(prev => ({ ...prev, urban: { buildings: buildingsData, roads: roadsData } }));
