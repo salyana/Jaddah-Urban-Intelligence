@@ -1,19 +1,31 @@
 import { useEffect, useRef, useState } from 'react';
 import mapboxgl from 'mapbox-gl';
+import './FloodLayer.css';
 
 const FloodLayer = ({ map, data, isActive }) => {
   const animationRef = useRef(null);
+  const mountedRef = useRef(true);
   const [intensity, setIntensity] = useState(0);
+  const errorCountRef = useRef(0);
 
   useEffect(() => {
-    if (!map || !data || !isActive) {
-      cleanup();
-      return;
-    }
+    mountedRef.current = true;
+    errorCountRef.current = 0;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
-    setupTerrain();
-    processData(data);
-    startAnimation();
+  useEffect(() => {
+    if (!map || !data) return;
+
+    if (isActive) {
+      setupTerrain();
+      processData(data);
+      startAnimation();
+    } else {
+      cleanup();
+    }
 
     return () => {
       cleanup();
@@ -21,14 +33,20 @@ const FloodLayer = ({ map, data, isActive }) => {
   }, [map, data, isActive]);
 
   const setupTerrain = () => {
-    if (!map.getSource('mapbox-dem')) {
-      map.addSource('mapbox-dem', {
-        'type': 'raster-dem',
-        'url': 'mapbox://mapbox.mapbox-terrain-dem-v1',
-        'tileSize': 512,
-        'maxzoom': 14
-      });
-      map.setTerrain({ 'source': 'mapbox-dem', 'exaggeration': 1.5 });
+    if (!map || !mountedRef.current) return;
+
+    try {
+      if (!map.getSource('mapbox-dem')) {
+        map.addSource('mapbox-dem', {
+          'type': 'raster-dem',
+          'url': 'mapbox://mapbox.mapbox-terrain-dem-v1',
+          'tileSize': 512,
+          'maxzoom': 14
+        });
+        map.setTerrain({ 'source': 'mapbox-dem', 'exaggeration': 1.5 });
+      }
+    } catch (err) {
+      console.warn('[FloodLayer] Terrain setup error:', err);
     }
   };
 
@@ -43,40 +61,63 @@ const FloodLayer = ({ map, data, isActive }) => {
       const sourcesToRemove = ['resilience-src'];
 
       layersToRemove.forEach(layerId => {
-        if (map && map.getLayer(layerId)) {
+        if (map && map.getLayer && map.getLayer(layerId)) {
           map.removeLayer(layerId);
         }
       });
 
       sourcesToRemove.forEach(sourceId => {
-        if (map && map.getSource(sourceId)) {
+        if (map && map.getSource && map.getSource(sourceId)) {
           map.removeSource(sourceId);
         }
       });
+
+      // Reset terrain
+      if (map && map.setTerrain) {
+        try {
+          map.setTerrain(null);
+        } catch (err) {
+          console.warn('[FloodLayer] Terrain cleanup error:', err);
+        }
+      }
+
+      // Reset intensity when layer is turned off
+      setIntensity(0);
     } catch (err) {
-      console.warn('Error cleaning up FloodLayer:', err);
+      console.warn('[FloodLayer] Cleanup error:', err);
     }
   };
 
   const processData = (geojson) => {
-    geojson.features.forEach(f => {
-      const p = f.properties;
-      if (p.waterway || p.natural === 'water' || p.landuse === 'basin') {
-        f.properties.type = 'water';
-      } else if (p.leisure === 'park' || p.landuse === 'grass' || p.landuse === 'recreation_ground') {
-        f.properties.type = 'green';
-      } else {
-        f.properties.type = 'water';
-      }
-    });
+    if (!map || !mountedRef.current) return;
 
-    if (!map.getSource('resilience-src')) {
-      map.addSource('resilience-src', { type: 'geojson', data: geojson });
-    } else {
-      map.getSource('resilience-src').setData(geojson);
-    }
+    // Clean up first to ensure fresh start
+    cleanup();
 
-    if (!map.getLayer('bgi-layer')) {
+    // Re-setup terrain after cleanup
+    setupTerrain();
+
+    try {
+      // Categorize features
+      geojson.features.forEach(f => {
+        const p = f.properties;
+        if (p.waterway || p.natural === 'water' || p.landuse === 'basin') {
+          f.properties.type = 'water';
+        } else if (p.leisure === 'park' || p.landuse === 'grass' || p.landuse === 'recreation_ground') {
+          f.properties.type = 'green';
+        } else {
+          f.properties.type = 'water';
+        }
+      });
+
+      // Add source
+      map.addSource('resilience-src', { 
+        type: 'geojson', 
+        data: geojson,
+        generateId: true
+      });
+
+      // Blue-Green Infrastructure layer
       map.addLayer({
         'id': 'bgi-layer',
         'type': 'fill',
@@ -88,9 +129,8 @@ const FloodLayer = ({ map, data, isActive }) => {
           'fill-outline-color': '#00FF99'
         }
       });
-    }
 
-    if (!map.getLayer('basin-fill')) {
+      // Basin fill layer
       map.addLayer({
         'id': 'basin-fill',
         'type': 'fill',
@@ -101,15 +141,17 @@ const FloodLayer = ({ map, data, isActive }) => {
           'fill-opacity': 0.25
         }
       });
-    }
 
-    if (!map.getLayer('wadi-water')) {
+      // Wadi water flow layer
       map.addLayer({
         'id': 'wadi-water',
         'type': 'line',
         'source': 'resilience-src',
         'filter': ['==', 'type', 'water'],
-        'layout': { 'line-cap': 'round', 'line-join': 'round' },
+        'layout': { 
+          'line-cap': 'round', 
+          'line-join': 'round' 
+        },
         'paint': {
           'line-color': '#00A8FF',
           'line-width': 0,
@@ -118,30 +160,44 @@ const FloodLayer = ({ map, data, isActive }) => {
           'line-emissive-strength': 1
         }
       });
-    }
 
-    map.flyTo({ 
-      center: [39.30, 21.55], 
-      zoom: 12, 
-      pitch: 70, 
-      bearing: 70, 
-      duration: 2500 
-    });
+      // Fly to flood zone
+      if (mountedRef.current) {
+        setTimeout(() => {
+          if (map && mountedRef.current) {
+            map.flyTo({ 
+              center: [39.30, 21.55], 
+              zoom: 12, 
+              pitch: 70, 
+              bearing: 70, 
+              duration: 2500 
+            });
+          }
+        }, 300);
+      }
+
+      console.log('[FloodLayer] Loaded successfully');
+    } catch (err) {
+      console.error('[FloodLayer] Error processing data:', err);
+    }
   };
 
   const startAnimation = () => {
-    const animate = () => {
-      try {
-        if (!map || !isActive) return;
+    if (animationRef.current) return;
 
+    const animate = () => {
+      if (!mountedRef.current || !isActive) return;
+
+      try {
         const time = performance.now() / 1000;
         
-        if (map.getLayer('wadi-water')) {
+        if (map && map.getLayer && map.getLayer('wadi-water') && map.setPaintProperty) {
           const speed = (intensity / 15) + 0.2;
           
           if (intensity > 5) {
             map.setPaintProperty('wadi-water', 'line-dasharray', [2, 1]);
-            map.setPaintProperty('wadi-water', 'line-dashoffset', -time * speed);
+            const offset = -time * speed;
+            map.setPaintProperty('wadi-water', 'line-dashoffset', offset);
           } else {
             map.setPaintProperty('wadi-water', 'line-width', 0);
           }
@@ -149,34 +205,115 @@ const FloodLayer = ({ map, data, isActive }) => {
         
         animationRef.current = requestAnimationFrame(animate);
       } catch (err) {
-        console.warn('Animation error in FloodLayer:', err);
+        console.warn('[FloodLayer] Animation error:', err);
+        errorCountRef.current++;
+        
+        if (errorCountRef.current > 5) {
+          console.error('[FloodLayer] Too many animation errors, stopping');
+          if (animationRef.current) {
+            cancelAnimationFrame(animationRef.current);
+            animationRef.current = null;
+          }
+        } else {
+          animationRef.current = requestAnimationFrame(animate);
+        }
       }
     };
-    animate();
+    
+    animationRef.current = requestAnimationFrame(animate);
   };
 
   const updateSimulation = (val) => {
     setIntensity(val);
 
-    if (!map) return;
+    if (!map || !mountedRef.current) return;
 
-    if (map.getLayer('wadi-water')) {
-      const width = (val / 100) * 40;
-      const floodColor = val > 85 ? '#FF0055' : '#00A8FF';
-      map.setPaintProperty('wadi-water', 'line-width', width);
-      map.setPaintProperty('wadi-water', 'line-color', floodColor);
-    }
+    try {
+      // Update wadi water width and color
+      if (map.getLayer && map.getLayer('wadi-water') && map.setPaintProperty) {
+        const width = (val / 100) * 40;
+        const floodColor = val > 85 ? '#FF0055' : '#00A8FF';
+        map.setPaintProperty('wadi-water', 'line-width', width);
+        map.setPaintProperty('wadi-water', 'line-color', floodColor);
+      }
 
-    if (map.getLayer('basin-fill')) {
-      map.setPaintProperty('basin-fill', 'fill-opacity', (val / 100) * 0.8);
-    }
+      // Update basin opacity
+      if (map.getLayer && map.getLayer('basin-fill') && map.setPaintProperty) {
+        map.setPaintProperty('basin-fill', 'fill-opacity', (val / 100) * 0.8);
+      }
 
-    if (map.getLayer('bgi-layer')) {
-      map.setPaintProperty('bgi-layer', 'fill-opacity', 0.2 + (val / 150));
+      // Update green infrastructure
+      if (map.getLayer && map.getLayer('bgi-layer') && map.setPaintProperty) {
+        map.setPaintProperty('bgi-layer', 'fill-opacity', 0.2 + (val / 150));
+      }
+    } catch (err) {
+      console.warn('[FloodLayer] Update simulation error:', err);
     }
   };
 
-  return null;
+  if (!isActive) return null;
+
+  return (
+    <>
+      <div className="flood-hud-panel">
+        <div className="flood-panel-header">
+          <h2 className="flood-title">Flood Resilience</h2>
+          <p className="flood-subtitle">Storm Water Simulator</p>
+        </div>
+
+        <div className="flood-sim-control">
+          <div className="flood-control-header">
+            <span className="flood-control-label">Rainfall Intensity</span>
+            <span className="flood-control-val">{intensity}%</span>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="100"
+            value={intensity}
+            onChange={(e) => updateSimulation(Number(e.target.value))}
+            className="flood-slider"
+          />
+        </div>
+
+        <div style={{ marginTop: '20px' }}>
+          <div className="flood-legend-row">
+            <div className="flood-bar" style={{ background: '#00FF99' }}></div>
+            <span>Blue-Green Infrastructure</span>
+          </div>
+          <div className="flood-legend-row">
+            <div className="flood-bar" style={{ background: '#00A8FF' }}></div>
+            <span>Wadi Drainage System</span>
+          </div>
+          <div className="flood-legend-row">
+            <div className="flood-bar" style={{ background: '#0044FF' }}></div>
+            <span>Retention Basins</span>
+          </div>
+        </div>
+
+        <div className="flood-status-grid">
+          <div className="flood-stat-box">
+            <div className="flood-stat-val" style={{ color: intensity > 50 ? '#FF0055' : '#00FF99' }}>
+              {intensity > 70 ? 'HIGH' : intensity > 40 ? 'MED' : 'LOW'}
+            </div>
+            <div className="flood-stat-lbl">Risk Level</div>
+          </div>
+          <div className="flood-stat-box">
+            <div className="flood-stat-val" style={{ color: '#00A8FF' }}>
+              {Math.round(intensity * 0.8)}%
+            </div>
+            <div className="flood-stat-lbl">Capacity</div>
+          </div>
+        </div>
+      </div>
+
+      {intensity > 85 && (
+        <div className="flood-warning-alert">
+          ⚠ EXTREME FLOOD WARNING
+        </div>
+      )}
+    </>
+  );
 };
 
 export default FloodLayer;

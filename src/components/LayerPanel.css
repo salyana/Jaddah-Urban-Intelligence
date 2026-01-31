@@ -91,6 +91,11 @@
   transform: translateX(-2px);
 }
 
+.back-button:focus {
+  outline: 2px solid #66FCF1;
+  outline-offset: 2px;
+}
+
 .back-arrow {
   font-size: 18px;
   transition: transform 0.25s ease;
@@ -287,6 +292,11 @@
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
 }
 
+.action-button:focus {
+  outline: 2px solid #66FCF1;
+  outline-offset: 2px;
+}
+
 .action-button.deactivate {
   background: rgba(255, 0, 85, 0.08);
   border-color: rgba(255, 0, 85, 0.3);
@@ -360,6 +370,11 @@
   justify-content: space-between;
   align-items: center;
   user-select: none;
+}
+
+.layer-header:focus {
+  outline: 2px solid #66FCF1;
+  outline-offset: -2px;
 }
 
 @media (max-width: 768px) {
@@ -472,6 +487,10 @@
   opacity: 0;
   width: 0;
   height: 0;
+}
+
+.toggle-switch input:focus + .toggle-slider {
+  box-shadow: 0 0 0 2px rgba(102, 252, 241, 0.4);
 }
 
 .toggle-slider {

@@ -34,6 +34,7 @@ body {
   flex-direction: column;
   z-index: 100;
   box-shadow: 4px 0 24px rgba(0, 0, 0, 0.5);
+  will-change: transform;
 }
 
 /* Map takes remaining 75% */
@@ -61,6 +62,7 @@ body {
   color: #66FCF1;
   font-size: 22px;
   padding: 4px 8px;
+  transition: all 0.2s ease;
 }
 
 .mapboxgl-popup-close-button:hover {
@@ -68,14 +70,16 @@ body {
   background: rgba(102, 252, 241, 0.1);
 }
 
-/* Loading overlay */
+/* Loading overlay with enhanced design */
 .map-loading-overlay {
   position: absolute;
   inset: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(180deg, rgba(0,0,0,0.7), rgba(10,10,15,0.85));
+  gap: 24px;
+  background: linear-gradient(180deg, rgba(0,0,0,0.85), rgba(10,10,15,0.95));
   z-index: 50;
   pointer-events: none;
 }
@@ -92,6 +96,72 @@ body {
 
 @keyframes spin {
   to { transform: rotate(360deg); }
+}
+
+.loading-text {
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 14px;
+  color: #66FCF1;
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  font-weight: 600;
+  animation: pulse-text 2s ease-in-out infinite;
+}
+
+@keyframes pulse-text {
+  0%, 100% {
+    opacity: 0.6;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* Mapbox attribution styling */
+.mapboxgl-ctrl-attrib {
+  background: rgba(10, 11, 16, 0.8) !important;
+  backdrop-filter: blur(10px);
+}
+
+.mapboxgl-ctrl-attrib a {
+  color: #66FCF1 !important;
+}
+
+/* Mapbox navigation controls styling */
+.mapboxgl-ctrl-group {
+  background: rgba(10, 11, 16, 0.95) !important;
+  backdrop-filter: blur(20px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+}
+
+.mapboxgl-ctrl-group button {
+  background: transparent !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+}
+
+.mapboxgl-ctrl-group button:last-child {
+  border-bottom: none !important;
+}
+
+.mapboxgl-ctrl-group button:hover {
+  background: rgba(102, 252, 241, 0.1) !important;
+}
+
+.mapboxgl-ctrl-icon {
+  filter: brightness(0) invert(1);
+}
+
+/* Scale control styling */
+.mapboxgl-ctrl-scale {
+  background: rgba(10, 11, 16, 0.9) !important;
+  backdrop-filter: blur(10px);
+  color: #66FCF1 !important;
+  border: 1px solid rgba(102, 252, 241, 0.3) !important;
+  border-top: 2px solid #66FCF1 !important;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  padding: 4px 8px;
 }
 
 /* Responsive adjustments */
@@ -135,6 +205,20 @@ body {
     width: 100%;
     height: 50vh;
   }
+
+  .mapboxgl-popup-content {
+    padding: 14px;
+    min-width: 180px;
+  }
+
+  .spinner {
+    width: 48px;
+    height: 48px;
+  }
+
+  .loading-text {
+    font-size: 12px;
+  }
 }
 
 /* Extra small mobile: Adjust heights */
@@ -146,4 +230,40 @@ body {
   .map-container {
     height: 55vh;
   }
+
+  .mapboxgl-popup-content {
+    padding: 12px;
+    min-width: 160px;
+    font-size: 12px;
+  }
+}
+
+/* Performance optimizations */
+.mapboxgl-canvas {
+  will-change: transform;
+}
+
+/* Smooth transitions for better UX */
+.sidebar,
+.map-container {
+  transition: width 0.3s ease, height 0.3s ease;
+}
+
+/* Custom scrollbar for better aesthetics */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(102, 252, 241, 0.3);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(102, 252, 241, 0.5);
 }
