@@ -1,5 +1,7 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import mapboxgl from 'mapbox-gl';
+import 'mapbox-gl/dist/mapbox-gl.css';
+
 import LayerPanel from './components/LayerPanel';
 import LiveabilityLayer from './layers/LiveabilityLayer';
 import LogisticsLayer from './layers/LogisticsLayer';
@@ -8,35 +10,79 @@ import HotelsLayer from './layers/HotelsLayer';
 import UrbanLayer from './layers/UrbanLayer';
 import './App.css';
 
-mapboxgl.accessToken = 'pk.eyJ1Ijoic2FseWFuYSIsImEiOiJjbWp5ZHpuNWEwZnBkM2VzY3U2eW1lMXkxIn0.qynU0X59dhIxieTOEkByug';
+mapboxgl.accessToken =
+  'pk.eyJ1Ijoic2FseWFuYSIsImEiOiJjbWp5ZHpuNWEwZnBkM2VzY3U2eW1lMXkxIn0.qynU0X59dhIxieTOEkByug';
 
 function App() {
   const mapContainer = useRef(null);
-  const map = useRef(null);
+  const mapRef = useRef(null);
+  const timerRef = useRef(null);
+
   const [mapLoaded, setMapLoaded] = useState(false);
-  
+
   const [activeLayers, setActiveLayers] = useState({
-    liveability: false,
-    logistics: false,
-    flood: false,
-    hotels: false,
-    urban: false
+    social_infrastructure: false,
+    economy: false,
+    utilities_infrastructure: false,
+    waterfront: false,
+    urban_buildings: false,
+    urban_roads: false
   });
 
-  const [expandedLayer, setExpandedLayer] = useState(null);
-
   const [loadedData, setLoadedData] = useState({
-    liveability: null,
-    logistics: null,
-    flood: null,
-    hotels: null,
+    social_infrastructure: null,
+    economy: null,
+    utilities_infrastructure: null,
+    waterfront: null,
     urban: { buildings: null, roads: null }
   });
 
+  // Load data once on component mount
   useEffect(() => {
-    if (map.current) return;
+    loadDefaultData();
+  }, []);
 
-    map.current = new mapboxgl.Map({
+  const loadDefaultData = async () => {
+    const safeJson = async (url) => {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) {
+          console.warn(`File not found: ${url}`);
+          return null;
+        }
+        return await res.json();
+      } catch (e) {
+        console.error(`Error fetching ${url}:`, e);
+        return null;
+      }
+    };
+
+    const [amenities, logistics, flood, hotels, buildings, roads] = await Promise.all([
+      safeJson('/data/amenities.geojson'),
+      safeJson('/data/logistics.geojson'),
+      safeJson('/data/resilience-simulator.geojson'),
+      safeJson('/data/hotels.geojson'),
+      safeJson('/data/export.geojson'),
+      safeJson('/data/roads.geojson')
+    ]);
+
+    setLoadedData({
+      social_infrastructure: amenities,
+      economy: logistics,
+      utilities_infrastructure: flood,
+      waterfront: hotels,
+      urban: { buildings, roads }
+    });
+  };
+
+  useEffect(() => {
+    // IMPORTANT: guard against StrictMode double-mount + missing container
+    if (!mapContainer.current) return;
+    if (mapRef.current) return;
+
+    setMapLoaded(false);
+
+    const map = new mapboxgl.Map({
       container: mapContainer.current,
       style: 'mapbox://styles/mapbox/dark-v11',
       center: [39.19, 21.54],
@@ -46,126 +92,87 @@ function App() {
       projection: 'globe'
     });
 
-    map.current.addControl(new mapboxgl.NavigationControl(), 'top-right');
+    map.addControl(new mapboxgl.NavigationControl(), 'top-right');
+    mapRef.current = map;
 
-    let idleFired = false;
-    const onIdle = () => {
-      idleFired = true;
+    const onLoad = () => {
       try {
-        map.current.setFog({
-          'range': [0.5, 10],
-          'color': 'rgb(10, 15, 30)',
+        map.setFog({
+          range: [0.5, 10],
+          color: 'rgb(10, 15, 30)',
           'high-color': 'rgb(5, 10, 20)',
           'space-color': 'rgb(0, 0, 0)',
           'star-intensity': 0.4
         });
-      } catch (err) {
-        console.warn('setFog failed:', err);
+      } catch (e) {
+        console.warn('Fog setup failed:', e);
       }
-
       setMapLoaded(true);
-      loadDefaultData();
-
-      setTimeout(() => { try { map.current && map.current.resize(); } catch (e) {} }, 200);
     };
 
-    map.current.on('load', () => {
-      map.current.once('idle', onIdle);
-      const fallback = setTimeout(() => { if (!idleFired) onIdle(); }, 5000);
-      map.current._idleFallback = fallback;
-    });
+    const onError = (e) => {
+      console.error('Mapbox error:', e);
+      // Stop spinner so you are never stuck
+      setMapLoaded(true);
+    };
 
-    const ro = new ResizeObserver(() => {
-      if (map.current) map.current.resize();
-    });
-    if (mapContainer.current) ro.observe(mapContainer.current);
+    map.on('load', onLoad);
+    map.on('error', onError);
+
+    // Safety: never keep the loader forever
+    timerRef.current = window.setTimeout(() => {
+      setMapLoaded(true);
+    }, 6000);
 
     return () => {
-      try {
-        if (map.current) {
-          if (map.current._idleFallback) clearTimeout(map.current._idleFallback);
-          ro.disconnect();
-          map.current.remove();
-          map.current = null;
-        }
-      } catch (err) {
-        console.warn('Error during map cleanup:', err);
+      if (timerRef.current) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
       }
+
+      map.off('load', onLoad);
+      map.off('error', onError);
+
+      map.remove();
+
+      // ✅ CRITICAL FIX for React 18 StrictMode:
+      // cleanup runs in dev immediately, so reset the ref
+      mapRef.current = null;
     };
   }, []);
 
-  const loadDefaultData = async () => {
-    try {
-      const amenitiesRes = await fetch('/data/amenities.geojson');
-      const amenitiesData = await amenitiesRes.json();
-      setLoadedData(prev => ({ ...prev, liveability: amenitiesData }));
-      
-      const logisticsRes = await fetch('/data/logictics.geojson');
-      const logisticsData = await logisticsRes.json();
-      setLoadedData(prev => ({ ...prev, logistics: logisticsData }));
-      
-      const floodRes = await fetch('/data/resilience-simulator.geojson');
-      const floodData = await floodRes.json();
-      setLoadedData(prev => ({ ...prev, flood: floodData }));
-      
-      const hotelsRes = await fetch('/data/hotels.geojson');
-      const hotelsData = await hotelsRes.json();
-      setLoadedData(prev => ({ ...prev, hotels: hotelsData }));
-      
-      const buildingsRes = await fetch('/data/export.geojson');
-      const buildingsData = await buildingsRes.json();
-      
-      const roadsRes = await fetch('/data/roads.geojson');
-      const roadsData = await roadsRes.json();
-      
-      setLoadedData(prev => ({ ...prev, urban: { buildings: buildingsData, roads: roadsData } }));
-    } catch (err) {
-      console.error('Error loading default data:', err);
-    }
-  };
+  const toggleLayer = useCallback((layerId) => {
+    setActiveLayers((prev) => ({ ...prev, [layerId]: !prev[layerId] }));
+  }, []);
 
-  const toggleLayer = (layerName) => {
-    setActiveLayers(prev => {
-      const newState = {
-        ...prev,
-        [layerName]: !prev[layerName]
-      };
-      
-      if (newState[layerName]) {
-        setExpandedLayer(layerName);
-      } else if (expandedLayer === layerName) {
-        setExpandedLayer(null);
-      }
-      
-      return newState;
+  const setLayerState = useCallback((layerId, value) => {
+    setActiveLayers((prev) => ({ ...prev, [layerId]: value }));
+  }, []);
+
+  const toggleGroup = useCallback((childIds) => {
+    setActiveLayers((prev) => {
+      const shouldEnable = childIds.some((id) => !prev[id]);
+      const next = { ...prev };
+      childIds.forEach((id) => {
+        next[id] = shouldEnable;
+      });
+      return next;
     });
-  };
-
-  const handleLayerExpand = (layerName) => {
-    if (activeLayers[layerName]) {
-      setExpandedLayer(layerName);
-    }
-  };
-
-  const handleBackToMenu = () => {
-    setExpandedLayer(null);
-  };
+  }, []);
 
   return (
     <div className="app">
       <div className="sidebar">
-        <LayerPanel 
+        <LayerPanel
           activeLayers={activeLayers}
           toggleLayer={toggleLayer}
-          expandedLayer={expandedLayer}
-          onLayerExpand={handleLayerExpand}
-          onBackToMenu={handleBackToMenu}
+          setLayerState={setLayerState}
+          toggleGroup={toggleGroup}
         />
       </div>
 
       <div className="map-container">
         <div ref={mapContainer} style={{ width: '100%', height: '100%' }} />
-
         {!mapLoaded && (
           <div className="map-loading-overlay">
             <div className="spinner" />
@@ -173,44 +180,35 @@ function App() {
         )}
       </div>
 
-      {mapLoaded && (
+      {mapLoaded && mapRef.current && (
         <>
-          {activeLayers.liveability && loadedData.liveability && (
-            <LiveabilityLayer 
-              map={map.current} 
-              data={loadedData.liveability}
-              isActive={activeLayers.liveability}
-            />
-          )}
-          {activeLayers.logistics && loadedData.logistics && (
-            <LogisticsLayer 
-              map={map.current} 
-              data={loadedData.logistics}
-              isActive={activeLayers.logistics}
-            />
-          )}
-          {activeLayers.flood && loadedData.flood && (
-            <FloodLayer 
-              map={map.current} 
-              data={loadedData.flood}
-              isActive={activeLayers.flood}
-            />
-          )}
-          {activeLayers.hotels && loadedData.hotels && (
-            <HotelsLayer 
-              map={map.current} 
-              data={loadedData.hotels}
-              isActive={activeLayers.hotels}
-            />
-          )}
-          {activeLayers.urban && (
-            <UrbanLayer 
-              map={map.current} 
-              buildingsData={loadedData.urban.buildings}
-              roadsData={loadedData.urban.roads}
-              isActive={activeLayers.urban}
-            />
-          )}
+          <LiveabilityLayer
+            map={mapRef.current}
+            data={loadedData.social_infrastructure}
+            isActive={activeLayers.social_infrastructure}
+          />
+          <LogisticsLayer
+            map={mapRef.current}
+            data={loadedData.economy}
+            isActive={activeLayers.economy}
+          />
+          <FloodLayer
+            map={mapRef.current}
+            data={loadedData.utilities_infrastructure}
+            isActive={activeLayers.utilities_infrastructure}
+          />
+          <HotelsLayer
+            map={mapRef.current}
+            data={loadedData.waterfront}
+            isActive={activeLayers.waterfront}
+          />
+          <UrbanLayer
+            map={mapRef.current}
+            buildingsData={loadedData.urban.buildings}
+            roadsData={loadedData.urban.roads}
+            showBuildings={activeLayers.urban_buildings}
+            showRoads={activeLayers.urban_roads}
+          />
         </>
       )}
     </div>

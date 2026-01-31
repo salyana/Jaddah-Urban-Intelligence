@@ -573,3 +573,63 @@
     transform: translateY(0);
   }
 }
+
+/* ---- Sublayers (accordion) ---- */
+
+.sublayers {
+  padding: 10px 14px 14px 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  animation: slideDown 0.25s ease-out;
+}
+
+.sublayer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 0;
+}
+
+.sublayer-row + .sublayer-row {
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+}
+
+.sublayer-name {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.toggle-switch.small {
+  width: 38px;
+  height: 20px;
+}
+
+.toggle-switch.small .toggle-slider {
+  border-radius: 18px;
+}
+
+.toggle-switch.small .toggle-slider:before {
+  height: 16px;
+  width: 16px;
+  left: 2px;
+  bottom: 2px;
+}
+
+.toggle-switch.small input:checked + .toggle-slider:before {
+  transform: translateX(18px);
+}
+
+.chevron {
+  margin-left: 10px;
+  background: transparent;
+  border: 0;
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform 0.2s ease, color 0.2s ease;
+}
+
+.chevron.open {
+  transform: rotate(180deg);
+  color: rgba(255, 255, 255, 0.9);
+}

@@ -1,214 +1,414 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useMemo } from 'react';
 import mapboxgl from 'mapbox-gl';
 
-const UrbanLayer = ({ map, buildingsData, roadsData, isActive }) => {
+const SRC_BUILDINGS = 'buildings-src';
+const SRC_ROADS = 'roads-src';
+
+const LAYERS = {
+  buildings: 'buildings-3d',
+  roadsGlow: 'roads-glow',
+  roadsBase: 'roads-base',
+  roadsFlow: 'roads-flow'
+};
+
+/**
+ * UrbanLayer (Robust Toggle Version)
+ * - When toggled OFF: removes layers + source (prevents "sticking" and worker edge cases).
+ * - When toggled ON: adds sources + layers again.
+ * - Sanitizes roads to LineString only.
+ * - Keeps animation strictly scoped to when roads are enabled.
+ */
+const UrbanLayer = ({ map, buildingsData, roadsData, showBuildings, showRoads }) => {
   const animationRef = useRef(null);
-  const handlersRef = useRef({});
+  const handlersRef = useRef({ buildings: { click: null, enter: null, leave: null } });
 
+  // Preprocess once per input to avoid redoing heavy loops on every toggle
+  const preparedBuildings = useMemo(() => {
+    if (!buildingsData) return null;
+    return processBuildings(buildingsData);
+  }, [buildingsData]);
+
+  const preparedRoads = useMemo(() => {
+    if (!roadsData) return null;
+    return filterToLineStrings(roadsData);
+  }, [roadsData]);
+
+  // --- Buildings lifecycle ---
   useEffect(() => {
-    if (!map || !isActive) return;
+    if (!map) return;
 
-    // Ensure a clean slate so add/remove order is deterministic
-    cleanup();
-
-    // process whichever data is available; re-run when data changes
-    if (buildingsData) {
-      console.debug('[UrbanLayer] Adding buildings');
-      processBuildingData(buildingsData);
+    if (!showBuildings) {
+      // Fully remove when off
+      safeRemoveBuildingHandlers();
+      safeRemoveLayer(LAYERS.buildings);
+      safeRemoveSource(SRC_BUILDINGS);
+      return;
     }
 
-    if (roadsData) {
-      console.debug('[UrbanLayer] Adding roads');
-      processRoadsData(roadsData);
-    }
+    if (!preparedBuildings) return;
 
-    // If roads layers are present, ensure they are rendered above buildings for visibility
-    try {
-      if (map.getLayer && map.getLayer('roads-flow')) {
-        // move to top to guarantee visibility
-        map.moveLayer('roads-flow');
-        map.moveLayer('roads-glow');
-        map.moveLayer('roads-base');
+    runWhenStyleReady(() => {
+      // Add/refresh source
+      if (!map.getSource(SRC_BUILDINGS)) {
+        map.addSource(SRC_BUILDINGS, {
+          type: 'geojson',
+          data: preparedBuildings,
+          // Reduce worker pressure a bit
+          maxzoom: 12,
+          buffer: 64,
+          tolerance: 0.375
+        });
+      } else {
+        map.getSource(SRC_BUILDINGS).setData(preparedBuildings);
       }
-    } catch (err) {
-      console.warn('[UrbanLayer] Could not reorder road layers:', err);
-    }
 
-    // Start animation if not already running and roads exist
-    if (map.getLayer && map.getLayer('roads-flow')) {
-      startAnimation();
-    }
+      // Add layer
+      if (!map.getLayer(LAYERS.buildings)) {
+        map.addLayer({
+          id: LAYERS.buildings,
+          type: 'fill-extrusion',
+          source: SRC_BUILDINGS,
+          paint: {
+            'fill-extrusion-color': ['get', 'calc_color'],
+            'fill-extrusion-height': ['get', 'calc_height'],
+            'fill-extrusion-base': 0,
+            'fill-extrusion-emissive-strength': 0.85,
+            'fill-extrusion-opacity': 0.95
+          }
+        });
+
+        bindBuildingHandlers();
+      }
+
+      // Ensure visible & on top
+      safeSetVisibility(LAYERS.buildings, 'visible');
+      safeMoveToTop(LAYERS.buildings);
+    });
 
     return () => {
-      if (animationRef.current) cancelAnimationFrame(animationRef.current);
-      cleanup();
+      // On unmount, clean up too
+      safeRemoveBuildingHandlers();
+      safeRemoveLayer(LAYERS.buildings);
+      safeRemoveSource(SRC_BUILDINGS);
     };
-  }, [map, buildingsData, roadsData, isActive]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, showBuildings, preparedBuildings]);
 
-  const cleanup = () => {
-    try {
-      // remove event handlers first
-      if (map && handlersRef.current.buildingClick) {
-        map.off('click', 'buildings-3d', handlersRef.current.buildingClick);
-      }
-      if (map && handlersRef.current.buildingEnter) {
-        map.off('mouseenter', 'buildings-3d', handlersRef.current.buildingEnter);
-        map.off('mouseleave', 'buildings-3d', handlersRef.current.buildingLeave);
-      }
-      if (map && handlersRef.current.roadsEnter) {
-        map.off('mouseenter', 'roads-base', handlersRef.current.roadsEnter);
-        map.off('mouseleave', 'roads-base', handlersRef.current.roadsLeave);
-      }
+  // --- Roads lifecycle ---
+  useEffect(() => {
+    if (!map) return;
 
-      ['buildings-3d', 'roads-glow', 'roads-base', 'roads-flow'].forEach(id => {
-        if (map.getLayer(id)) map.removeLayer(id);
-      });
-      ['buildings-src', 'roads-src'].forEach(id => {
-        if (map.getSource(id)) map.removeSource(id);
-      });
-    } catch (err) {
-      console.warn('Cleanup error:', err);
+    if (!showRoads) {
+      stopRoadsAnimation();
+      safeRemoveLayer(LAYERS.roadsFlow);
+      safeRemoveLayer(LAYERS.roadsBase);
+      safeRemoveLayer(LAYERS.roadsGlow);
+      safeRemoveSource(SRC_ROADS);
+      return;
     }
+
+    if (!preparedRoads) return;
+
+    runWhenStyleReady(() => {
+      // Add/refresh source
+      if (!map.getSource(SRC_ROADS)) {
+        map.addSource(SRC_ROADS, {
+          type: 'geojson',
+          data: preparedRoads,
+          maxzoom: 12,
+          buffer: 64,
+          tolerance: 0.5
+        });
+      } else {
+        map.getSource(SRC_ROADS).setData(preparedRoads);
+      }
+
+      // Add layers if missing
+      if (!map.getLayer(LAYERS.roadsGlow)) {
+        initRoadLayers();
+      }
+
+      // Ensure visible & on top
+      [LAYERS.roadsGlow, LAYERS.roadsBase, LAYERS.roadsFlow].forEach((id) => {
+        safeSetVisibility(id, 'visible');
+        safeMoveToTop(id);
+      });
+
+      startRoadsAnimation();
+    });
+
+    return () => {
+      stopRoadsAnimation();
+      safeRemoveLayer(LAYERS.roadsFlow);
+      safeRemoveLayer(LAYERS.roadsBase);
+      safeRemoveLayer(LAYERS.roadsGlow);
+      safeRemoveSource(SRC_ROADS);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, showRoads, preparedRoads]);
+
+  // --- Helpers (style readiness) ---
+  const runWhenStyleReady = (fn) => {
+    if (!map) return;
+    if (map.isStyleLoaded()) {
+      fn();
+      return;
+    }
+    const onLoad = () => {
+      try {
+        fn();
+      } finally {
+        map.off('load', onLoad);
+      }
+    };
+    map.on('load', onLoad);
   };
 
-  const processBuildingData = (geojson) => {
-    geojson.features.forEach(f => {
-      const type = f.properties.building || 'yes';
-      let color = '#FFFFFF', baseHeight = 10, multiplier = 1;
+  // --- Data preprocessing ---
+  function processBuildings(geojson) {
+    const features = (geojson?.features ?? []).map((f) => {
+      const p = { ...(f.properties ?? {}) };
+      const type = p.building || 'yes';
+
+      let color = '#FFFFFF';
+      let baseHeight = 10;
+      let multiplier = 1;
 
       if (['commercial', 'retail', 'office', 'hotel', 'mall', 'stadium'].includes(type)) {
-        color = '#FF0055'; baseHeight = 50; multiplier = 2.0;
+        color = '#FF0055';
+        baseHeight = 50;
+        multiplier = 2.0;
       } else if (['residential', 'apartments', 'house'].includes(type)) {
-        color = '#FFD700'; baseHeight = 12; multiplier = 1.2;
+        color = '#FFD700';
+        baseHeight = 12;
+        multiplier = 1.2;
       } else if (['industrial', 'warehouse', 'factory'].includes(type)) {
-        color = '#7000FF'; baseHeight = 20; multiplier = 1.0;
+        color = '#7000FF';
+        baseHeight = 20;
+        multiplier = 1.0;
       } else if (['school', 'university', 'hospital'].includes(type)) {
-        color = '#00FFFF'; baseHeight = 25; multiplier = 1.5;
+        color = '#00FFFF';
+        baseHeight = 25;
+        multiplier = 1.5;
       } else if (type === 'mosque') {
-        color = '#00FF99'; baseHeight = 15; multiplier = 1.5;
+        color = '#00FF99';
+        baseHeight = 15;
+        multiplier = 1.5;
       }
 
-      let height = f.properties.height ? parseFloat(f.properties.height) * 1.5 
-        : f.properties['building:levels'] ? parseFloat(f.properties['building:levels']) * 6 
-        : (baseHeight + (Math.random() * baseHeight * 1.5)) * multiplier;
+      const height = p.height
+        ? Number.parseFloat(p.height) * 1.5
+        : p['building:levels']
+          ? Number.parseFloat(p['building:levels']) * 6
+          : (baseHeight + Math.random() * baseHeight * 1.5) * multiplier;
 
-      f.properties.calc_height = height;
-      f.properties.calc_color = color;
+      return {
+        ...f,
+        properties: {
+          ...p,
+          calc_height: Number.isFinite(height) ? height : baseHeight,
+          calc_color: color
+        }
+      };
     });
 
-    // add or update source
-    if (map.getSource('buildings-src')) {
-      map.getSource('buildings-src').setData(geojson);
-    } else {
-      map.addSource('buildings-src', { type: 'geojson', data: geojson });
-    }
+    return { type: 'FeatureCollection', features };
+  }
 
-    if (!map.getLayer('buildings-3d')) {
-      map.addLayer({
-        id: 'buildings-3d', type: 'fill-extrusion', source: 'buildings-src',
-        paint: {
-          'fill-extrusion-color': ['get', 'calc_color'],
-          'fill-extrusion-height': ['get', 'calc_height'],
-          'fill-extrusion-base': 0,
-          'fill-extrusion-emissive-strength': 0.85,
-          'fill-extrusion-opacity': 0.95
-        }
-      });
-    }
+  function filterToLineStrings(geojson) {
+    const features = (geojson?.features ?? []).filter((f) => {
+      const t = f?.geometry?.type;
+      return t === 'LineString' || t === 'MultiLineString';
+    });
 
-    // register handlers so they can be removed later
-    handlersRef.current.buildingClick = (e) => {
-      if (!e.features[0]) return;
-      const p = e.features[0].properties;
-      new mapboxgl.Popup({ closeButton: false }).setLngLat(e.lngLat).setHTML(`
-        <div style="font-size:14px; font-weight:700; margin-bottom:8px; border-bottom:1px solid #333; color:${p.calc_color}">${p.building || 'ZONE UNIT'}</div>
-        <div style="display:flex; justify-content:space-between; margin-bottom:6px; border-bottom:1px solid rgba(255,255,255,0.1); padding-bottom:4px;">
-          <span style="color:#64748b; font-size:10px;">HEIGHT</span>
-          <span style="color:#00F0FF; font-size:12px; font-weight:700;">${Math.round(p.calc_height)}m</span>
-        </div>
-        <div style="display:flex; justify-content:space-between;">
-          <span style="color:#64748b; font-size:10px;">STATUS</span>
-          <span style="color:#00F0FF; font-size:12px; font-weight:700;">ACTIVE</span>
-        </div>
-      `).addTo(map);
-    };
-    map.on('click', 'buildings-3d', handlersRef.current.buildingClick);
+    return { type: 'FeatureCollection', features };
+  }
 
-    handlersRef.current.buildingEnter = () => map.getCanvas().style.cursor = 'pointer';
-    handlersRef.current.buildingLeave = () => map.getCanvas().style.cursor = '';
-    map.on('mouseenter', 'buildings-3d', handlersRef.current.buildingEnter);
-    map.on('mouseleave', 'buildings-3d', handlersRef.current.buildingLeave);
-
-    const bounds = new mapboxgl.LngLatBounds();
-    let valid = false;
-    geojson.features.forEach(f => {
-      if (f.geometry.type === 'Polygon') {
-        f.geometry.coordinates[0].forEach(c => {
-          if (c[0] > 35 && c[0] < 50) { bounds.extend(c); valid = true; }
-        });
+  // --- Layers setup ---
+  const initRoadLayers = () => {
+    // glow
+    map.addLayer({
+      id: LAYERS.roadsGlow,
+      type: 'line',
+      source: SRC_ROADS,
+      layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: {
+        'line-color': ['match', ['get', 'highway'], 'primary', '#00F0FF', 'secondary', '#BC13FE', '#39FF14'],
+        'line-width': ['match', ['get', 'highway'], 'primary', 8, 'secondary', 5, 2],
+        'line-opacity': 0.4,
+        'line-blur': 4,
+        'line-emissive-strength': 1
       }
     });
-    if (valid) map.fitBounds(bounds, { padding: 100, pitch: 60, duration: 2000 });
+
+    // base
+    map.addLayer({
+      id: LAYERS.roadsBase,
+      type: 'line',
+      source: SRC_ROADS,
+      paint: { 'line-color': '#fff', 'line-width': 1.5, 'line-opacity': 0.8 }
+    });
+
+    // flow
+    map.addLayer({
+      id: LAYERS.roadsFlow,
+      type: 'line',
+      source: SRC_ROADS,
+      paint: {
+        'line-color': ['match', ['get', 'highway'], 'primary', '#00F0FF', 'secondary', '#BC13FE', '#39FF14'],
+        'line-width': 2.5,
+        'line-dasharray': [1, 3],
+        'line-opacity': 0.95,
+        'line-emissive-strength': 1
+      }
+    });
   };
 
-  const processRoadsData = (geojson) => {
-    if (map.getSource('roads-src')) {
-      map.getSource('roads-src').setData(geojson);
-    } else {
-      map.addSource('roads-src', { type: 'geojson', data: geojson });
-    }
-
-    if (!map.getLayer('roads-glow')) {
-      map.addLayer({
-        id: 'roads-glow', type: 'line', source: 'roads-src',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': ['match', ['get', 'highway'], 'primary', '#00F0FF', 'secondary', '#BC13FE', '#39FF14'],
-          'line-width': ['match', ['get', 'highway'], 'primary', 8, 'secondary', 5, 2],
-          'line-opacity': 0.4, 'line-blur': 4, 'line-emissive-strength': 1
-        }
-      });
-    }
-
-    if (!map.getLayer('roads-base')) {
-      map.addLayer({
-        id: 'roads-base', type: 'line', source: 'roads-src',
-        paint: { 'line-color': '#fff', 'line-width': 1.5, 'line-opacity': 0.8 }
-      });
-    }
-
-    if (!map.getLayer('roads-flow')) {
-      map.addLayer({
-        id: 'roads-flow', type: 'line', source: 'roads-src',
-        paint: {
-          'line-color': ['match', ['get', 'highway'], 'primary', '#00F0FF', 'secondary', '#BC13FE', '#39FF14'],
-          'line-width': 2.5, 'line-dasharray': [1, 3], 'line-emissive-strength': 1
-        }
-      });
-    }
-
-    handlersRef.current.roadsEnter = () => map.getCanvas().style.cursor = 'pointer';
-    handlersRef.current.roadsLeave = () => map.getCanvas().style.cursor = '';
-    map.on('mouseenter', 'roads-base', handlersRef.current.roadsEnter);
-    map.on('mouseleave', 'roads-base', handlersRef.current.roadsLeave);
-  };
-
-  const startAnimation = () => {
-    // avoid starting multiple concurrent loops
+  // --- Roads animation ---
+  const startRoadsAnimation = () => {
     if (animationRef.current) return;
 
-    const animate = () => {
-      try {
-        const time = performance.now() / 1000;
-        if (map.getLayer && map.getLayer('roads-flow')) {
-          map.setPaintProperty('roads-flow', 'line-dasharray', [1, 3 - (time % 1) * 2]);
-        }
-        animationRef.current = requestAnimationFrame(animate);
-      } catch (err) {
-        console.warn('Animation error:', err);
+    const tick = () => {
+      if (!map || !map.getLayer(LAYERS.roadsFlow)) {
+        stopRoadsAnimation();
+        return;
       }
+
+      const t = performance.now() / 1000;
+      const gap = 2 + ((Math.sin(t * 2) + 1) / 2) * 6; // 2..8
+
+      try {
+        map.setPaintProperty(LAYERS.roadsFlow, 'line-dasharray', [1, gap]);
+      } catch {
+        // ignore during style transitions
+      }
+
+      animationRef.current = requestAnimationFrame(tick);
     };
-    animationRef.current = requestAnimationFrame(animate);
+
+    tick();
+  };
+
+  const stopRoadsAnimation = () => {
+    if (animationRef.current) {
+      cancelAnimationFrame(animationRef.current);
+      animationRef.current = null;
+    }
+
+    if (map && map.getLayer(LAYERS.roadsFlow)) {
+      try {
+        map.setPaintProperty(LAYERS.roadsFlow, 'line-dasharray', [1, 3]);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  // --- Building interactions ---
+  const bindBuildingHandlers = () => {
+    if (!map) return;
+    if (handlersRef.current.buildings.click) return;
+    if (!map.getLayer(LAYERS.buildings)) return;
+
+    const onClick = (e) => {
+      if (!e.features?.[0]) return;
+      const p = e.features[0].properties || {};
+      new mapboxgl.Popup({ closeButton: false })
+        .setLngLat(e.lngLat)
+        .setHTML(
+          `
+          <div style="font-size:14px; font-weight:700; margin-bottom:8px; border-bottom:1px solid #333; color:${p.calc_color || '#fff'}">
+            ${p.building || 'BUILDING'}
+          </div>
+          <div style="display:flex; justify-content:space-between; margin-bottom:6px; border-bottom:1px solid rgba(255,255,255,0.1); padding-bottom:4px;">
+            <span style="color:#64748b; font-size:10px;">HEIGHT</span>
+            <span style="color:#00F0FF; font-size:12px; font-weight:700;">
+              ${Number(p.calc_height || 0).toFixed(1)} m
+            </span>
+          </div>
+        `
+        )
+        .addTo(map);
+    };
+
+    const onEnter = () => {
+      map.getCanvas().style.cursor = 'pointer';
+    };
+
+    const onLeave = () => {
+      map.getCanvas().style.cursor = '';
+    };
+
+    handlersRef.current.buildings.click = onClick;
+    handlersRef.current.buildings.enter = onEnter;
+    handlersRef.current.buildings.leave = onLeave;
+
+    map.on('click', LAYERS.buildings, onClick);
+    map.on('mouseenter', LAYERS.buildings, onEnter);
+    map.on('mouseleave', LAYERS.buildings, onLeave);
+  };
+
+  const safeRemoveBuildingHandlers = () => {
+    if (!map) return;
+
+    const { click, enter, leave } = handlersRef.current.buildings;
+    if (click) {
+      try {
+        map.off('click', LAYERS.buildings, click);
+      } catch {}
+    }
+    if (enter) {
+      try {
+        map.off('mouseenter', LAYERS.buildings, enter);
+      } catch {}
+    }
+    if (leave) {
+      try {
+        map.off('mouseleave', LAYERS.buildings, leave);
+      } catch {}
+    }
+
+    handlersRef.current.buildings.click = null;
+    handlersRef.current.buildings.enter = null;
+    handlersRef.current.buildings.leave = null;
+
+    // Reset cursor if needed
+    try {
+      map.getCanvas().style.cursor = '';
+    } catch {}
+  };
+
+  // --- Safe map operations ---
+  const safeRemoveLayer = (layerId) => {
+    if (!map) return;
+    if (!map.getLayer(layerId)) return;
+    try {
+      map.removeLayer(layerId);
+    } catch {}
+  };
+
+  const safeRemoveSource = (sourceId) => {
+    if (!map) return;
+    if (!map.getSource(sourceId)) return;
+    try {
+      map.removeSource(sourceId);
+    } catch {}
+  };
+
+  const safeSetVisibility = (layerId, visibility) => {
+    if (!map) return;
+    if (!map.getLayer(layerId)) return;
+    try {
+      map.setLayoutProperty(layerId, 'visibility', visibility);
+    } catch {}
+  };
+
+  const safeMoveToTop = (layerId) => {
+    if (!map) return;
+    if (!map.getLayer(layerId)) return;
+    try {
+      map.moveLayer(layerId);
+    } catch {}
   };
 
   return null;
